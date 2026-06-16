@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+
+# Environment secrets
+.env
+
+# Extracted video frames
+/video/images_of_items/
