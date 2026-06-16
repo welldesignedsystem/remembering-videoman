@@ -10,25 +10,83 @@ from backend.services.video import extract_frames
 
 router = APIRouter()
 
-_CONFIDENCE_RANK = {"high": 0, "medium": 1, "low": 2}
+_STOP_WORDS = {"a", "an", "the", "with", "in", "on", "at", "and", "or", "of", "for", "style", "set",
+               "back", "front", "left", "right", "center", "centre", "foreground", "background",
+               "side", "top", "bottom", "near", "far", "behind", "beside"}
+
+_NON_MOVABLE_KEYWORDS = {"plant", "potted", "tree", "light", "pendant", "lamp", "fixture",
+                         "mirror", "wall", "shelf", "rug", "curtain", "blind", "vase", "bowl",
+                         "dish", "glass", "sculpture", "basket", "book", "magazine", "pillow",
+                         "cushion", "blanket", "soundbar", "sign", "art", "decorative", "candle",
+                         "holder", "stemware", "placemat", "plate"}
+
+_SIMILARITY_THRESHOLD = 0.3
+
+_SYNONYMS = {
+    "tv": "television",
+    "t.v.": "television",
+    "flat-screen": "television",
+    "sofa": "sofa",
+    "couch": "sofa",
+    "settee": "sofa",
+    "dresser": "dresser",
+    "bureau": "dresser",
+    "bookcase": "bookshelf",
+    "table": "table",
+    "desk": "desk",
+}
+
+
+def _label_tokens(label: str) -> set[str]:
+    text = label.lower().replace("/", " ").replace("-", " ").replace("(", " ").replace(")", " ")
+    words = text.split()
+    normalized = {_SYNONYMS.get(w, w) for w in words}
+    return normalized - _STOP_WORDS
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def _bbox_area(item: dict) -> float:
+    b = item.get("bbox", {})
+    return b.get("width", 0) * b.get("height", 0)
+
+
+def _is_movable(item: dict) -> bool:
+    label = item.get("label", "").lower()
+    tokens = set(label.split())
+    return not tokens & _NON_MOVABLE_KEYWORDS
 
 
 def _deduplicate(
     framed_items: list[tuple[int, list[dict]]],
 ) -> list[tuple[int, dict]]:
-    best: dict[str, tuple[int, dict]] = {}
+    groups: list[dict] = []
     for frame_idx, items in framed_items:
         for item in items:
-            label = item["label"].strip().lower()
-            existing = best.get(label)
-            if existing is None:
-                best[label] = (frame_idx, item)
+            if not _is_movable(item):
+                continue
+            tokens = _label_tokens(item["label"])
+            area = _bbox_area(item)
+
+            best_idx = -1
+            best_score = 0.0
+            for i, g in enumerate(groups):
+                score = _jaccard(tokens, g["tokens"])
+                if score > best_score:
+                    best_score = score
+                    best_idx = i
+
+            if best_idx >= 0 and best_score >= _SIMILARITY_THRESHOLD:
+                if area > groups[best_idx]["area"]:
+                    groups[best_idx] = {"tokens": tokens, "frame_idx": frame_idx, "item": item, "area": area}
             else:
-                existing_rank = _CONFIDENCE_RANK.get(existing[1].get("confidence", "low"), 2)
-                new_rank = _CONFIDENCE_RANK.get(item.get("confidence", "low"), 2)
-                if new_rank < existing_rank:
-                    best[label] = (frame_idx, item)
-    return list(best.values())
+                groups.append({"tokens": tokens, "frame_idx": frame_idx, "item": item, "area": area})
+
+    return [(g["frame_idx"], g["item"]) for g in groups]
 
 
 @router.post("/detect", response_model=DetectionResult)

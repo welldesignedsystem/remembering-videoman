@@ -6,7 +6,7 @@ from functools import cache
 import boto3
 
 DETECTION_PROMPT = """
-Analyze this image and detect all furniture items present.
+Analyze this image and detect all movable / relocatable furniture items.
 
 Return ONLY a JSON array with no other text. Each item:
 {
@@ -25,10 +25,11 @@ Return ONLY a JSON array with no other text. Each item:
   }
 }
 
-Rules:
-- Only detect furniture items: sofas, chairs, tables, desks, cabinets, shelves, beds, dressers, nightstands, bookshelves, storage units, ottomans, benches, stools, etc.
-- Treat each piece of furniture as ONE whole item — do not split into sub-items (e.g. a sofa with pillows is "sofa", not "sofa" + "pillows"; a dining table with chairs is "dining set" or "table", not "table" + "chair" + "place setting")
-- Ignore: people, walls, floors, ceilings, windows, doors, light fixtures, electrical outlets, switches, plants, rugs, curtains, decorative objects, wall art, signs, tableware, pillows, cushions, blankets
+RULES - Read carefully:
+- ONLY detect freestanding movable furniture: sofas, chairs, tables, desks, cabinets, dressers, nightstands, bookshelves, storage units, ottomans, benches, stools, beds, mattresses, floor lamps, free-standing shelving, TVs (on stands), office chairs. If it cannot be picked up and carried by 1-2 people, do NOT include it.
+- Treat each piece of furniture as ONE whole item — do not split into sub-items (e.g. a sofa with pillows = "sofa", not "sofa + pillows")
+- EXCLUDE absolutely: plants, trees, light fixtures, pendant lights, ceiling lights, wall art, mirrors (unless freestanding), wall shelves, built-in cabinets, rugs, curtains, blinds, decorative objects, vases, bowls, dishes, glassware, sculptures, baskets, books, magazines, tableware, pillows, cushions, blankets, people, walls, floors, ceilings, windows, doors, signs, soundbars, electronics smaller than a TV
+- Use consistent labels across frames — use the same label for the same piece of furniture
 - Use clear descriptive labels (e.g. "brown leather sofa", "wooden dining table", "white bookshelf")
 - Minimum confidence: only include items you can clearly identify
 """
@@ -70,7 +71,8 @@ def detect_items(image_base64: str) -> list[dict]:
     body = json.loads(response["body"].read())
     text = body["content"][0]["text"].strip()
     start = text.find("[")
-    end = text.rfind("]")
-    if start != -1 and end != -1 and end > start:
-        text = text[start:end+1]
-    return json.loads(text)
+    if start == -1:
+        return []
+    decoder = json.JSONDecoder()
+    result, _ = decoder.raw_decode(text, start)
+    return result
